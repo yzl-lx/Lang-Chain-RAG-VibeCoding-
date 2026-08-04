@@ -1,8 +1,12 @@
 """应用配置管理 - 基于 pydantic-settings"""
 
 import logging
+import os
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 项目根目录（config.py 在 backend/app/ 下，往上三层到达项目根）
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +54,13 @@ class Settings(BaseSettings):
     final_top_k: int = 5
     max_history_turns: int = 10
 
+    # 压力测试配置
+    # 当设为 True 时，LLM 调用会被替换为模拟生成器，不调用真实百炼 API
+    # 目的是在压测时节省 API 费用 + 避免百炼限流影响测试结果
+    stress_test_mock_llm: bool = False
+
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=os.path.join(_PROJECT_ROOT, ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
     )

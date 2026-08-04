@@ -1,5 +1,6 @@
 """聊天 & 问答 API 路由 - SSE 流式"""
 
+import asyncio
 import json
 import logging
 from uuid import UUID
@@ -104,6 +105,46 @@ async def _persist_chat_result(
         await db.flush()
 
     return str(assistant_msg.id)
+
+
+# ── Mock LLM 模块（仅用于压力测试）────────────────────────────────────────────
+# 当 config.py 中 stress_test_mock_llm=True 时，
+# 用此异步生成器替代真实的百炼 LLM 调用。
+# 目的：节省 API 费用 + 避免百炼限流干扰压测结果。
+# 模拟行为：每 50ms 产出一个假 token，共 ~150 个 token，约 7.5 秒完成。
+
+_MOCK_ANSWER_TEXT = (
+    "感谢您的提问！根据知识库中的相关信息[1]，iPhone 15 Pro Max "
+    "配备了 4422mAh 大容量电池，支持 27W 有线快充和 15W MagSafe "
+    "无线充电[2]。续航方面，视频播放最长可达 29 小时，流媒体视频播放 "
+    "最长可达 25 小时[1]。此外，该机型采用了 A17 Pro 芯片，性能卓越，"
+    "能够满足日常使用和重度游戏需求[3]。如果您想了解更多关于售后政策"
+    "的信息，我们的产品支持 7 天无理由退货和 15 天内质量问题换货服务[4]。"
+    "如有其他问题，欢迎继续咨询！"
+)
+
+# 将回答文本按中文自然粒度切分为 token 序列
+# 每个 token 约 1~3 个字符，模拟 LLM 逐 token 输出的行为
+_MOCK_TOKENS = [
+    _MOCK_ANSWER_TEXT[i:i+2] if i % 3 == 0 else _MOCK_ANSWER_TEXT[i:i+1]
+    for i in range(0, len(_MOCK_ANSWER_TEXT), 1)
+]
+# 过滤空 token
+_MOCK_TOKENS = [t for t in _MOCK_TOKENS if t]
+# 控制 token 总数，确保模拟时长合理
+_MOCK_TOKENS = _MOCK_TOKENS[:150]
+
+
+async def _mock_llm_stream():
+    """模拟 LLM 流式输出的异步生成器
+
+    每 50ms 产出一个 token，模拟 qwen-plus 的真实输出速度。
+    这样检索、数据库读写、SSE 传输都是真实路径，
+    只有 LLM 生成本身被替换为假数据。
+    """
+    for token in _MOCK_TOKENS:
+        await asyncio.sleep(0.05)  # 模拟 LLM 生成延迟
+        yield token
 
 
 @router.get("/sessions/{session_id}/messages", response_model=MessageListResponse)
@@ -234,14 +275,20 @@ async def chat_query(
                 ("human", "{question}"),
             ])
 
-            chain = prompt | llm | StrOutputParser()
-
             # Step 4: LLM 流式生成 → SSE token 事件
-            async for chunk in chain.astream({
-                "context": context,
-                "chat_history": chat_history,
-                "question": request.question,
-            }):
+            # 压力测试模式下使用 Mock LLM，避免花费 API 费用 + 绕过百炼限流
+            if settings.stress_test_mock_llm:
+                logger.info("🟡 Mock LLM 模式：使用模拟生成器替代百炼 API")
+                stream = _mock_llm_stream()
+            else:
+                chain = prompt | llm | StrOutputParser()
+                stream = chain.astream({
+                    "context": context,
+                    "chat_history": chat_history,
+                    "question": request.question,
+                })
+
+            async for chunk in stream:
                 if chunk:
                     full_answer += chunk
                     yield f"event: token\ndata: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
