@@ -317,4 +317,4 @@ MIT License
 
 ## 作者
 
-毕业设计项目 — 基于 LangChain 的企业级 RAG 知识库问答系统
+yzl设计项目 — 基于 LangChain 的企业级 RAG 知识库问答系统
